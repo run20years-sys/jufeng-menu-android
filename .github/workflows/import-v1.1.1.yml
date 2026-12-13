@@ -1,0 +1,29 @@
+name: Verify Android 1.1.1 and attach to draft
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-v1.1.1.yml']
+permissions:
+  contents: write
+jobs:
+  stage:
+    if: github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Download public test build and verify exact bytes
+        run: |
+          set -euo pipefail
+          curl -fsSL --max-time 240 --retry 2 --proto '=https' -o Jufeng-Menu.apk https://qurl.sh/6b276a748a234f69/Jufeng-Menu-1.1.1.apk
+          echo '59e033f4e0948d1d98e6cd3a917273ff756ee5daaec569dc050df366e7f2382a  Jufeng-Menu.apk' > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - name: Attach verified files to the matching unpublished draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft and .name == "桔蜂电子菜单 Android 测试版 1.1.1") | .id')
+          [[ "$id" =~ ^[0-9]+$ ]]
+          for file in Jufeng-Menu.apk SHA256SUMS.txt; do
+            curl -fsS --max-time 120 -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' --data-binary "@$file" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=$file" | jq -e '.state == "uploaded"'
+          done
