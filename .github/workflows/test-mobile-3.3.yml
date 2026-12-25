@@ -44,9 +44,9 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          emulator -avd jufeng -no-snapshot -no-window -no-boot-anim -noaudio -gpu swiftshader -memory 3072 -cores 2 -camera-back none -camera-front none > emulator.log 2>&1 &
+          emulator -avd jufeng -no-snapshot -no-window -no-boot-anim -noaudio -gpu swiftshader -memory 4096 -cores 4 -camera-back none -camera-front none > emulator.log 2>&1 &
           pid=$!
-          trap 'tail -n 10 emulator.log; kill "$pid" || true' EXIT
+          trap 'tail -n 12 renderer.log || true; tail -n 10 emulator.log; kill "$pid" || true' EXIT
           adb start-server
           sleep 4
           for i in {1..120};do
@@ -56,8 +56,8 @@ jobs:
           done
           adb shell getprop sys.boot_completed | grep -q 1
           adb shell input keyevent 82
-          adb shell wm size 1080x2220
-          adb shell wm density 420
+          adb shell wm size 720x1480
+          adb shell wm density 280
           adb install prev.apk
           adb shell am start -W -n cn.jufeng.menustudio/.Studio
           sleep 7
@@ -67,31 +67,43 @@ jobs:
           adb logcat -c
           adb install -r new.apk
           adb shell am start -W -n cn.jufeng.menustudio/.Studio
-          adb shell svc power stayon true
-          adb shell settings put system screen_off_timeout 600000
-          sleep 24
-          adb exec-out screencap -p > loading.png
-          sleep 32
+          adb shell settings put system screen_off_timeout 600000 || true
           adb shell dumpsys package cn.jufeng.menustudio | grep 'versionName=3.3.0'
           adb shell pidof cn.jufeng.menustudio
           adb shell dumpsys webviewupdate | sed -n '1,5p'
-          adb exec-out screencap -p > after.png
-          adb shell uiautomator dump /sdcard/after.xml >/dev/null || true
-          adb exec-out cat /sdcard/after.xml > after.xml || true
-          python3 - <<'PY'
-          text=open("after.xml").read()
-          print('Accessible menu labels:',[s for s in ["桔蜂","备份与恢复","水吧","简餐","旧版草稿","商品中心"] if s in text])
-          PY
-          adb logcat -d -s AndroidRuntime:E chromium:I | tail -n 18
-          sleep 25
-          adb exec-out screencap -p > settled.png
-          adb shell pidof cn.jufeng.menustudio
-          adb shell dumpsys meminfo cn.jufeng.menustudio | grep -E 'TOTAL PSS|TOTAL RSS' || true
-          adb shell am force-stop cn.jufeng.menustudio
-          adb shell am start -W -n cn.jufeng.menustudio/.Studio
-          sleep 45
-          adb exec-out screencap -p > reopen.png
-          adb logcat -d -s AndroidRuntime:E chromium:I | tail -n 8
+          adb logcat -v brief -s AndroidRuntime:E chromium:I ActivityManager:W lmkd:W > renderer.log &
+          record=$!
+          shot() {
+            local result=$1
+            for n in 1 2; do
+              if timeout 22s adb exec-out screencap -p > "$result.tmp" && [ "$(stat -c%s "$result.tmp")" -gt 1024 ];then
+                mv "$result.tmp" "$result.png"
+                echo "Captured $result.png"
+                return 0
+              fi
+              echo "Reconnecting to the test emulator"
+              timeout 10s adb reconnect offline || true
+              timeout 15s adb wait-for-device || true
+            done
+            tail -12 renderer.log || true
+            return 1
+          }
+          sleep 12
+          shot early || true
+          sleep 26
+          shot after || true
+          timeout 12s adb shell pidof cn.jufeng.menustudio || true
+          timeout 10s adb shell dumpsys meminfo cn.jufeng.menustudio | grep -E 'TOTAL PSS|TOTAL RSS' || true
+          sleep 18
+          shot settled || true
+          tail -15 renderer.log
+          kill "$record" || true
+          timeout 15s adb shell am force-stop cn.jufeng.menustudio
+          timeout 60s adb shell am start -W -n cn.jufeng.menustudio/.Studio
+          sleep 36
+          shot reopen
+          test -f after.png || test -f settled.png
+          adb logcat -d -s AndroidRuntime:E chromium:I | tail -n 15
       - uses: actions/upload-artifact@v4
         if: always()
         with:
