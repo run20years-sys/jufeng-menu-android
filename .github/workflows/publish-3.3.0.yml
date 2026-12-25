@@ -1,0 +1,234 @@
+name: Validate and publish mobile 3.3.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-3.3.0.yml']
+  workflow_dispatch:
+concurrency: menu-release-3.3.0
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - name: Assemble prebuilt packages using the original public templates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir dist site
+          gh release download v1.1.1 --repo "$GITHUB_REPOSITORY" -p Jufeng-Menu.apk --output prev.apk
+          echo '59e033f4e0948d1d98e6cd3a917273ff756ee5daaec569dc050df366e7f2382a  prev.apk' | sha256sum -c -
+          python3 - <<'PY'
+          import os,json,base64,hashlib,pathlib,zipfile,io,urllib.request,time
+          from concurrent.futures import ThreadPoolExecutor
+          base="https://api.github.com/repos/run20years-sys/jufeng-menu-android/git/blobs/"
+          def get(sha):
+              for attempt in range(4):
+                  try:
+                      req=urllib.request.Request(base+sha,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json"})
+                      with urllib.request.urlopen(req,timeout=45) as resp:
+                          data=json.load(resp)
+                      body=base64.b64decode(data["content"])
+                      assert data["sha"]==sha and hashlib.sha1(b"blob "+str(len(body)).encode()+b"\x00"+body).hexdigest()==sha
+                      return body
+                  except Exception:
+                      if attempt==3:raise
+                      time.sleep(2**attempt)
+          parts="""
+          028b609735001e19ff97b0480043c6db4071f7a9
+          d2f5745ac98f0609eb229ce40cbfaf7b2fc329ce
+          5a5b47ab4b0fd56dd217e055832911c9ad6e57d1
+          8a25a2fdf94c5a3cf4703925d9228f13d1f297cc
+          d03ca59047ef2dd264f94df5f681375e4804bfb5
+          63fdbe1b89c7e35b34b654673b40e49adebfe65d
+          3d0645fbb558b629f694426e73566a03f4852cca
+          7ed2ce6057191d1faecfde34c1971a89ee0a994d
+          329d89f1701e94d9db84d52d4e514ee195175f46
+          a4cbb7dbcbc8b9b36e0d6a829193341182c889d0
+          ec1cc5047039e824ecb572d152f61cbe8d6508ee
+          ffe1d1de370c2d7fd113fbbb3a7ced2b47816a47
+          f7869651c22d648874bfb0487ac253ef48bbed03
+          a71803ee0dde95e6aa441aca4b3e8b0be07a51c1
+          b2e25465dbf86e83067aa4466a217903df38f1d3
+          3b081f9b62a3dc077fb3e60d84755e586da7f7e8
+          dd8bdc433666d9ac9a99ee19d5cf1e639fab5810
+          6b8ed8a011abf367cde04bf7e78ab8427a132166
+          582f580d1ea818533e5dd0f8fd01afc5e47f0183
+          6375b71c38bcfbd9178a3a2f4b768e5526c91dab
+          17ebcf38c0acb01cb951c0a9b3937a68567e8fe8
+          e099f2da8e4a83d5aaaf4bbf5758e55d43b0905c
+          de926d28f4246f4e891e14961895060c4195f55d
+          19269aa47e473c6b09735f41132a76ec091649f6
+          e1aed0478544de237557185b078c4c2d3c4a7675
+          d9f6135c695540793af51e71487762cac0502344
+          d04a649343c22a6f195f60871795a932bddb4dd0
+          89602b5fc15b6987f680682d56ae68cd3fd551a5
+          764c46c4afc51818f413d4764ac2552b5a592e13
+          """.split()
+          # Reuse the six already distributed fonts and their original OFL notices.
+          # No new font file is required. Preserve exact APK signing bytes.
+          def font_payload():
+              import zlib
+              names={'brush':'Brush','wenkai':'Wenkai','kuaile':'KuaiLe','huangyou':'HuangYou','xiaowei':'XiaoWei','serif':'Serif'}
+              css=[]
+              with zipfile.ZipFile("prev.apk") as old:
+                  for key,label in names.items():
+                      ext='ttf' if key in ('xiaowei','kuaile') else 'woff2'
+                      fmt='truetype' if ext=='ttf' else ext
+                      license=old.read('assets/fonts/OFL-'+label+'.txt').decode('utf-8').replace('*/','* /')
+                      font=old.read('assets/fonts/jufeng-menu-'+key+'.'+ext)
+                      css.append('/* '+license+' */\n@font-face{font-family:JF'+key+';font-style:normal;font-weight:400;font-display:block;src:url(data:font/'+ext+';base64,'+base64.b64encode(font).decode('ascii')+') format("'+fmt+'")}')
+              data=('window.jfStylesheet='+json.dumps('\n'.join(css),ensure_ascii=False)+';\n').encode()
+              assert hashlib.sha256(data).hexdigest()=='c412a8fc15143d8709e00da19d6ae7973e8ec6845ba677f1901e431791af8255'
+              c=zlib.compressobj(6,zlib.DEFLATED,-15)
+              fonts=c.compress(data)+c.flush()
+              assert hashlib.sha256(fonts).hexdigest()=='271fd8847389e70aa13cd55f32a0f6f1909f714c08765ec5e97008e895298621'
+              return fonts
+          with ThreadPoolExecutor(max_workers=4) as workers:
+              blocks=list(workers.map(get,parts))
+          delta=blocks[0][:237651]+font_payload()+b''.join(blocks[1:])[53439:]
+          assert hashlib.sha256(delta).hexdigest()=="6f165b08576ead73182cdf54b67e7ee54292453f3126e3c9d5faebbf8d98f682"
+          buf=[pathlib.Path("prev.apk").read_bytes()]
+          with zipfile.ZipFile(io.BytesIO(delta)) as z:
+              table=json.loads(z.read("map.json"));buf.append(z.read("bytes"))
+          assert set(table)=={"Jufeng-Menu.apk","Jufeng-Menu-unsigned.ipa","Jufeng-Menu.mobileconfig","SHA256SUMS.txt"}
+          for name,(digest,ops) in table.items():
+              with open("dist/"+name,"wb") as f:
+                  for idx,offset,length in ops:
+                      f.write(buf[idx][offset:offset+length])
+          PY
+          cd dist
+          sha256sum -c - <<'HASH'
+          e4da8b611d9debfed5970f1b736a210400cfc6245e31e493d1fa4e2055e28371  Jufeng-Menu.apk
+          5dac39ee28649e744b8d161c155ecafbb1d0fa48c7ec7ad9ee4278bdc9646ec5  Jufeng-Menu-unsigned.ipa
+          2605847cb5948f82769bb735277dd581d087133cd1acd7d03ef6681c9c5b4969  Jufeng-Menu.mobileconfig
+          4e30691fdb64119d1b3fa37ead6129f4a480537b656ac8e861ac00069d95cc47  SHA256SUMS.txt
+          HASH
+          sha256sum -c SHA256SUMS.txt
+      - name: Verify APK, signing certificate, bundle, iOS executable and Web Clip
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/apksigner" || bt=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
+          "$bt/zipalign" -c 4 Jufeng-Menu.apk
+          "$bt/apksigner" verify --verbose --print-certs Jufeng-Menu.apk | tee ../verify.txt
+          grep -q 'APK Signature Scheme v2).*true' ../verify.txt
+          grep -F 'certificate SHA-256 digest: c43fe4467ebe51276f207b7f82d032437ebb435507c2d17503cc6d825c3acb2e' ../verify.txt
+          "$bt/aapt" dump badging Jufeng-Menu.apk > ../badging.txt
+          grep -F "package: name='cn.jufeng.menustudio' versionCode='30300' versionName='3.3.0'" ../badging.txt
+          python3 - <<'PY'
+          import zipfile,plistlib,json,pathlib
+          p=plistlib.load(open('Jufeng-Menu.mobileconfig','rb'))['PayloadContent']
+          assert len(p)==1 and p[0]['PayloadType']=='com.apple.webClip.managed' and p[0]['URL']=='https://run20years-sys.github.io/jufeng-menu-android/' and p[0]['IsRemovable']
+          with zipfile.ZipFile('Jufeng-Menu.apk') as a,zipfile.ZipFile('Jufeng-Menu-unsigned.ipa') as b:
+              assert a.testzip() is None and b.testzip() is None
+              assert len(json.loads(a.read('assets/catalog.json')))==59
+              app='Payload/Jufeng.app/'
+              info=plistlib.loads(b.read(app+'Info.plist'))
+              assert info['CFBundleShortVersionString']=='3.3.0' and info['CFBundleIdentifier']=='cn.jufeng.menustudio'
+              assert b.read(app+'Jufeng')[:4]==bytes.fromhex("cffaedfe")
+              for name in ["index.html", "faces.js", "photos.js", "apple-touch-icon.png", "icon-512.png", "app.webmanifest", "sw.js"]:
+                  content=b.read(app+'Web/'+name)
+                  assert a.read('assets/'+name)==content
+                  pathlib.Path('../site',name).write_bytes(content)
+          print('Verified shared editor. The iOS executable is unsigned.')
+          PY
+          cp Jufeng-Menu.mobileconfig ../site/
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-files
+          path: dist
+          retention-days: 3
+  deploy:
+    needs: verify
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish standalone iPhone and iPad menu
+        uses: actions/deploy-pages@v4
+        id: deployment
+  publish:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-files
+      - name: Verify live site and every release asset before updating the fixed download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum -c - <<'HASH'
+          e4da8b611d9debfed5970f1b736a210400cfc6245e31e493d1fa4e2055e28371  Jufeng-Menu.apk
+          5dac39ee28649e744b8d161c155ecafbb1d0fa48c7ec7ad9ee4278bdc9646ec5  Jufeng-Menu-unsigned.ipa
+          2605847cb5948f82769bb735277dd581d087133cd1acd7d03ef6681c9c5b4969  Jufeng-Menu.mobileconfig
+          4e30691fdb64119d1b3fa37ead6129f4a480537b656ac8e861ac00069d95cc47  SHA256SUMS.txt
+          HASH
+          for i in {1..12};do
+            curl --max-time 20 --fail -sSL 'https://run20years-sys.github.io/jufeng-menu-android/' -o index.test && echo 'c0e554543826cccd479f6da769efde0e43d98264c084821aaf164d7a1e959c16  index.test' | sha256sum -c - && break
+            sleep 5
+          done
+          echo 'c0e554543826cccd479f6da769efde0e43d98264c084821aaf164d7a1e959c16  index.test' | sha256sum -c -
+          curl --retry 3 -sSfL 'https://run20years-sys.github.io/jufeng-menu-android/Jufeng-Menu.mobileconfig' -o clip.test
+          cmp Jufeng-Menu.mobileconfig clip.test
+          cat > notes.md <<'RELEASE'
+          ## 桔蜂菜单 3.3.0
+          - 安卓请下载 **Jufeng-Menu.apk**。支持 Android 8.0 及以上，建议更新系统 WebView。已安装 1.1.1 的用户请直接覆盖安装，别卸载或清除数据。旧版模板与草稿可从「旧版草稿」打开。
+          - iPhone、iPad 请用 Safari 打开 [桔蜂菜单](https://run20years-sys.github.io/jufeng-menu-android/)，轻点「分享」→「添加到主屏幕」。首次打开需联网，请等到显示「可离线」。也可使用 **Jufeng-Menu.mobileconfig** 添加可移除的网页图标，描述文件未签名，仅含一个网页快捷方式。
+          - **Jufeng-Menu-unsigned.ipa** 仅供开发者使用。支持 iOS 16 及以上的 ARM64 设备，需用 Apple 开发者证书及匹配的描述文件签名后才能安装。
+          ### 使用说明
+          含简餐、小吃、水吧、组合菜单、字体试写、换图、商品核价、全屏播放与本机备份。内置价格及素材用于示例，请先核价并确认素材授权。视频导出能力受设备和系统浏览器支持情况影响。
+
+          这是本机编辑版，草稿保存在当前应用或浏览器中，不会同步到门店服务器。删除应用或清理网站数据前，请先导出可编辑副本。
+          ### 校验
+          安卓包名为 cn.jufeng.menustudio，签名证书 SHA-256 为 c43fe4467ebe51276f207b7f82d032437ebb435507c2d17503cc6d825c3acb2e。三个文件的校验值见 **SHA256SUMS.txt**。
+          RELEASE
+          if gh release view v3.3.0 --json isDraft > old-release.json 2>/dev/null;then
+            jq -e '.isDraft==true' old-release.json
+            gh release view v3.3.0 --json name,targetCommitish | jq -e --arg sha "$GITHUB_SHA" '.name=="桔蜂菜单 3.3.0 · Android 与 iOS" and .targetCommitish==$sha'
+          else
+            gh release create v3.3.0 --draft --target "$GITHUB_SHA" --title "桔蜂菜单 3.3.0 · Android 与 iOS" --notes-file notes.md
+          fi
+          for asset in Jufeng-Menu.apk Jufeng-Menu-unsigned.ipa Jufeng-Menu.mobileconfig SHA256SUMS.txt;do
+            if ! gh release view v3.3.0 --json assets | jq -e --arg file "$asset" '.assets[]|select(.name==$file)' >/dev/null;then
+              gh release upload v3.3.0 "$asset"
+            fi
+          done
+          gh api "repos/$GH_REPO/releases" --jq '.[]|select(.tag_name=="v3.3.0" and .draft==true)|{assets: .assets}' > assets.json
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          assets=json.load(open('assets.json'))['assets']
+          assert len(assets)==4
+          for a in assets:
+              p=pathlib.Path(a['name'])
+              assert p.name in {'Jufeng-Menu.apk','Jufeng-Menu-unsigned.ipa','Jufeng-Menu.mobileconfig','SHA256SUMS.txt'}
+              assert p.stat().st_size==a['size'] and a['digest']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
+              print(p.name,a['size'],a['digest'])
+          PY
+          gh release edit v3.3.0 --draft=false --latest
+          gh release view v3.3.0 --json url,isDraft,isPrerelease,tagName
+          for i in {1..5}; do
+            curl -fsSL --retry 2 --max-time 120 "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Jufeng-Menu.apk" -o latest.apk && cmp -s latest.apk Jufeng-Menu.apk && break
+            sleep 6
+          done
+          cmp latest.apk Jufeng-Menu.apk
+          echo "Verified the public APK at the permanent download URL."
