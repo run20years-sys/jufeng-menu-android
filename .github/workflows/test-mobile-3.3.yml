@@ -28,16 +28,27 @@ jobs:
           fi
           img="system-images;android-35;google_apis;x86_64"
           sdkmanager "$img" "emulator" "platform-tools" > sdk.log
-          echo no | avdmanager create avd --name jufeng --package "$img" --device pixel_5
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/jufeng-avd"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/jufeng-user"
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+          echo no | avdmanager create avd --force --name jufeng --package "$img" --device pixel_5 --path "$ANDROID_AVD_HOME/jufeng.avd"
+          test -f "$ANDROID_AVD_HOME/jufeng.avd/config.ini"
+          if [[ ! -f "$ANDROID_AVD_HOME/jufeng.ini" ]];then
+            printf 'avd.ini.encoding=UTF-8\npath=%s/jufeng.avd\ntarget=android-35\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/jufeng.ini"
+          fi
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_USER_HOME=$ANDROID_USER_HOME" >> "$GITHUB_ENV"
+          emulator -list-avds
           emulator -accel-check
       - name: Open the old template library and upgrade without wiping storage
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          emulator -avd jufeng -no-snapshot -no-window -no-boot-anim -noaudio -gpu swiftshader_indirect -memory 3072 -cores 2 -camera-back none -camera-front none > emulator.log 2>&1 &
+          emulator -avd jufeng -no-snapshot -no-window -no-boot-anim -noaudio -gpu swiftshader -memory 3072 -cores 2 -camera-back none -camera-front none > emulator.log 2>&1 &
           pid=$!
           trap 'tail -n 10 emulator.log; kill "$pid" || true' EXIT
           adb start-server
+          sleep 4
           for i in {1..120};do
             kill -0 "$pid"
             if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then break;fi
@@ -76,7 +87,7 @@ jobs:
           retention-days: 2
           if-no-files-found: warn
   iphone:
-    if: github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys'
     runs-on: macos-latest
     timeout-minutes: 12
     steps:
