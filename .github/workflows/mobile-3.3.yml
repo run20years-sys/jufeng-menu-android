@@ -1,0 +1,379 @@
+name: Compile mobile adapters 3.3
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mobile-3.3.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    if: github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compile Android shell without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p res/drawable classes dex
+          cat > AndroidManifest.xml <<'EOF_JUFENG_SRC'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.jufeng.menustudio" android:versionCode="30300" android:versionName="3.3.0">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+            <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+            <application android:allowBackup="false" android:usesCleartextTraffic="false" android:label="桔蜂菜单" android:icon="@drawable/bee" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:hardwareAccelerated="true">
+              <activity android:name=".Studio" android:exported="true" android:screenOrientation="fullUser" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|uiMode|screenLayout|density" android:enableOnBackInvokedCallback="false">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF_JUFENG_SRC
+          cat > res/drawable/bee.xml <<'EOF_JUFENG_SRC'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+          <path android:fillColor="#184438" android:pathData="M0,0H108V108H0Z"/>
+          <path android:fillColor="#FFF3D1" android:pathData="M52,43C20,38 29,12 45,25Q51,30 52,43M56,43C88,38 79,12 63,25Q57,30 56,43"/>
+          <path android:fillColor="#FFB743" android:pathData="M28,52Q32,44 42,44H66Q76,44 80,52Z M27,57H81V65H27Z M29,70H79Q73,82 54,87Q35,82 29,70"/>
+          </vector>
+          EOF_JUFENG_SRC
+          cat > Studio.java <<'EOF_JUFENG_SRC'
+          package cn.jufeng.menustudio;
+          import android.app.Activity;
+          import android.content.*;
+          import android.content.pm.ActivityInfo;
+          import android.net.Uri;
+          import android.os.*;
+          import android.view.*;
+          import android.webkit.*;
+          import android.widget.FrameLayout;
+          import java.io.*;
+          import java.net.*;
+          import java.util.*;
+          import javax.net.ssl.HttpsURLConnection;
+
+          public final class Studio extends Activity {
+              private static final String ORIGIN="https://appassets.androidplatform.net";
+              private WebView web;
+              private ValueCallback<Uri[]> picker;
+              private boolean presenting;
+              @Override public void onCreate(Bundle state){
+                  super.onCreate(state);
+                  FrameLayout root=new FrameLayout(this);
+                  root.setBackgroundColor(0xff173f35);
+                  web=new WebView(this);
+                  root.addView(web);
+                  setContentView(root);
+                  if(Build.VERSION.SDK_INT>=30){
+                      getWindow().setDecorFitsSystemWindows(false);
+                      root.setOnApplyWindowInsetsListener((v,insets)->{
+                          android.graphics.Insets p=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
+                          v.setPadding(p.left,p.top,p.right,p.bottom);
+                          return WindowInsets.CONSUMED;
+                      });
+                  }
+                  WebSettings s=web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setUserAgentString(s.getUserAgentString()+" JufengAndroid/3.3");
+                  s.setDomStorageEnabled(true);
+                  s.setAllowFileAccess(false);
+                  s.setAllowContentAccess(false);
+                  s.setTextZoom(100);
+                  s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+                  web.setWebViewClient(new WebViewClient(){
+                      public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){
+                          return !r.getUrl().toString().startsWith(ORIGIN+"/");
+                      }
+                      public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest r){
+                          Uri u=r.getUrl();
+                          try{
+                              if(!u.toString().startsWith(ORIGIN+"/")) throw new IOException();
+                              String path=u.getPath().substring(1);
+                              if(path.contains("..")||path.startsWith("/"))throw new IOException();
+                              if(path.equals("image-import"))return download(u.getQueryParameter("url"));
+                              String ext=path.substring(path.lastIndexOf('.')+1);
+                              String type=ext.equals("js")?"application/javascript":ext.equals("css")?"text/css":
+                                ext.equals("html")?"text/html":ext.equals("json")?"application/json":
+                                ext.equals("woff2")||ext.equals("ttf")?"font/"+ext:"image/"+(ext.equals("jpg")?"jpeg":ext);
+                              return new WebResourceResponse(type,type.startsWith("image/")||type.startsWith("font/")?null:"UTF-8",getAssets().open(path));
+                          }catch(Exception ex){
+                              return new WebResourceResponse("text/plain","UTF-8",404,"Unavailable",Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
+                          }
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient(){
+                      public boolean onShowFileChooser(WebView w,ValueCallback<Uri[]> callback,FileChooserParams params){
+                          if(picker!=null)picker.onReceiveValue(null);
+                          picker=callback;
+                          Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                            .putExtra(Intent.EXTRA_MIME_TYPES,params.getAcceptTypes().length==0?new String[]{"image/*"}:params.getAcceptTypes());
+                          try{startActivityForResult(intent,12);}catch(ActivityNotFoundException e){picker.onReceiveValue(null);picker=null;}
+                          return true;
+                      }
+                      public boolean onJsPrompt(WebView view,String url,String msg,String def,JsPromptResult result){
+                          if(!url.startsWith(ORIGIN+"/"))return false;
+                          if(msg.startsWith("jf:")&&url.equals(ORIGIN+"/index.html")){
+                              result.confirm(export(msg.substring(3),def)?"ok":"error");return true;
+                          }
+                          if(!msg.equals("studio:screen"))return false;
+                          result.confirm("");screen("play".equals(def));return true;
+                      }
+                  });
+                  web.loadUrl(ORIGIN+"/index.html");
+              }
+              // Only private cache files created by this activity can be exported.
+              private File exportFile;
+              private OutputStream stream;
+              private boolean picking;
+              private void discard(){
+                  if(stream!=null)try{stream.close();}catch(IOException ignored){}
+                  stream=null;
+                  if(exportFile!=null)exportFile.delete();
+                  exportFile=null;
+              }
+              private boolean export(String command,String value){
+                  if(picking)return false;
+                  try{
+                      switch(command){
+                          case "begin":
+                              discard();
+                              exportFile=File.createTempFile("jf-menu-", ".tmp",getCacheDir());
+                              stream=new BufferedOutputStream(new FileOutputStream(exportFile));
+                              break;
+                          case "chunk":
+                              if(value.length()>524288||stream==null)return false;
+                              stream.write(android.util.Base64.decode(value,android.util.Base64.NO_WRAP));
+                              break;
+                          case "finish":
+                              if(stream==null||exportFile==null)return false;
+                              stream.close();stream=null;
+                              String name=new File(value).getName();
+                              String mt=name.endsWith(".html")?"text/html":name.endsWith(".mp4")?"video/mp4":
+                                  name.endsWith(".webm")?"video/webm":name.endsWith(".png")?"image/png":
+                                  name.endsWith(".csv")?"text/csv":"application/octet-stream";
+                              Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                                  .setType(mt).putExtra(Intent.EXTRA_TITLE,name);
+                              startActivityForResult(i,14);picking=true;
+                              break;
+                          case "cancel":discard();break;
+                          default:return false;
+                      }
+                      return true;
+                  }catch(Exception e){discard();return false;}
+              }
+              private void deliver(Uri uri){
+                  picking=false;
+                  final File file=exportFile;exportFile=null;
+                  if(file==null)return;
+                  if(uri==null||!"content".equals(uri.getScheme())){
+                      file.delete();android.widget.Toast.makeText(this,"已取消导出",0).show();return;
+                  }
+                  new Thread(()->{
+                      boolean ok=false;
+                      try(InputStream input=new FileInputStream(file);OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                          byte[] buf=new byte[65536];
+                          for(int n;(n=input.read(buf))!=-1;)out.write(buf,0,n);
+                          out.flush();ok=true;
+                      }catch(Exception e){ok=false;}finally{file.delete();}
+                      String msg=ok?"文件已保存":"保存失败，请检查存储空间";
+                      runOnUiThread(()->android.widget.Toast.makeText(this,msg,0).show());
+                  }).start();
+              }
+              // An explicit HTTPS photo import. No cookies, credentials or HTML navigation.
+              private WebResourceResponse download(String src)throws Exception{
+                  URL url=new URL(src);
+                  if(!"https".equals(url.getProtocol())||url.getUserInfo()!=null)throw new IOException();
+                  HttpsURLConnection c=(HttpsURLConnection)url.openConnection();
+                  c.setUseCaches(false);c.setInstanceFollowRedirects(false);
+                  c.setConnectTimeout(9000);c.setReadTimeout(15000);
+                  try{
+                      String type=c.getContentType();
+                      if(c.getResponseCode()!=200||type==null||!type.matches("image/(jpeg|png|webp)(;.*)?"))throw new IOException();
+                      ByteArrayOutputStream out=new ByteArrayOutputStream();
+                      try(InputStream in=c.getInputStream()){
+                          byte[] buf=new byte[16384];int n;
+                          while((n=in.read(buf))!=-1){
+                              if(out.size()+n>12582912)throw new IOException();
+                              out.write(buf,0,n);
+                          }
+                      }
+                      return new WebResourceResponse(type.split(";")[0],null,200,"OK",Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(out.toByteArray()));
+                  }finally{c.disconnect();}
+              }
+              @Override protected void onActivityResult(int code,int result,Intent data){
+                  super.onActivityResult(code,result,data);
+                  if(code==14){deliver(result==RESULT_OK && data!=null?data.getData():null);return;}
+                  if(code==12&&picker!=null){
+                      Uri u=result==RESULT_OK&&data!=null?data.getData():null;
+                      picker.onReceiveValue(u!=null&&"content".equals(u.getScheme())?new Uri[]{u}:null); picker=null;
+                  }
+              }
+              private void screen(boolean active){
+                  presenting=active;
+                  web.setKeepScreenOn(active);
+                  if(Build.VERSION.SDK_INT>=30){
+                      WindowInsetsController c=getWindow().getInsetsController();
+                      if(c!=null){
+                          c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                          if(active)c.hide(WindowInsets.Type.systemBars());else c.show(WindowInsets.Type.systemBars());
+                      }
+                  }else getWindow().getDecorView().setSystemUiVisibility(active?5894:0);
+                  setRequestedOrientation(active?ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE:ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+              }
+              @Override public void onBackPressed(){
+                  if(presenting)screen(false);
+                  web.evaluateJavascript("window.handleBack && window.handleBack()",r->{if(!"true".equals(r))moveTaskToBack(true);});
+              }
+              @Override public void onPause(){web.onPause();super.onPause();}
+              @Override public void onResume(){super.onResume();web.onResume();}
+              @Override public void onDestroy(){if(picker!=null)picker.onReceiveValue(null);discard();web.destroy();super.onDestroy();}
+          }
+          EOF_JUFENG_SRC
+
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          jarfile="$ANDROID_HOME/platforms/android-35/android.jar"
+          test -f "$jarfile" && test -x "$bt/d8" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          "$bt/aapt2" compile --dir res -o res.zip
+          "$bt/aapt2" link -o base.apk --manifest AndroidManifest.xml -I "$jarfile" res.zip
+          javac -encoding UTF-8 --release 8 -classpath "$jarfile" -d classes Studio.java
+          "$bt/d8" --lib "$jarfile" --min-api 26 --output dex classes/cn/jufeng/menustudio/*.class
+          cp dex/classes.dex .
+          zip -q base.apk classes.dex
+          "$bt/zipalign" -f 4 base.apk android-shell.apk
+          "$bt/aapt" dump badging android-shell.apk | head -n 5
+          shasum -a 256 android-shell.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-shell
+          path: android-shell.apk
+          retention-days: 3
+  ios:
+    if: github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compile iPhone and iPad executable for later Apple signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > App.swift <<'EOF_JUFENG_SRC'
+          import UIKit
+          import WebKit
+
+          @main final class App: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+              func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey:Any]?) -> Bool {
+                  let win = UIWindow(frame: UIScreen.main.bounds)
+                  win.rootViewController = MenuController()
+                  win.makeKeyAndVisible()
+                  window = win
+                  return true
+              }
+          }
+
+          final class MenuController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
+              private var web: WKWebView!
+              private var pendingURL: URL?
+              private var output: FileHandle?
+              private let root = Bundle.main.bundleURL.appendingPathComponent("Web", isDirectory:true)
+              private var playing = false
+              override var prefersStatusBarHidden: Bool { playing }
+              override var prefersHomeIndicatorAutoHidden: Bool { playing }
+              override func viewDidLoad() {
+                  super.viewDidLoad()
+                  let cfg = WKWebViewConfiguration()
+                  cfg.allowsInlineMediaPlayback = true
+                  cfg.mediaTypesRequiringUserActionForPlayback = []
+                  cfg.userContentController.addScriptMessageHandler(self, contentWorld:.page, name:"menuApp")
+                  web = WKWebView(frame:.zero, configuration:cfg)
+                  web.navigationDelegate = self
+                  web.uiDelegate = self
+                  view.backgroundColor = .systemBackground
+                  web.translatesAutoresizingMaskIntoConstraints = false
+                  web.scrollView.contentInsetAdjustmentBehavior = .never
+                  web.scrollView.bounces = false
+                  view.addSubview(web)
+                  let guide = view.safeAreaLayoutGuide
+                  NSLayoutConstraint.activate([web.topAnchor.constraint(equalTo:guide.topAnchor),
+                       web.leadingAnchor.constraint(equalTo:guide.leadingAnchor),web.trailingAnchor.constraint(equalTo:guide.trailingAnchor),
+                       web.bottomAnchor.constraint(equalTo:guide.bottomAnchor)])
+                  loadMenu()
+              }
+              private func loadMenu() {
+                  web.loadFileURL(root.appendingPathComponent("index.html"), allowingReadAccessTo:root)
+              }
+              func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { loadMenu() }
+              func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy)->Void) {
+                  let url = action.request.url?.standardizedFileURL
+                  decisionHandler(url?.isFileURL == true && url!.path == root.appendingPathComponent("index.html").standardizedFileURL.path ? .allow : .cancel)
+              }
+              func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message:String, initiatedByFrame frame:WKFrameInfo, completionHandler:@escaping (Bool)->Void) {
+                  let dialog = UIAlertController(title:"桔蜂菜单",message:message,preferredStyle:.alert)
+                  dialog.addAction(UIAlertAction(title:"取消",style:.cancel){_ in completionHandler(false)})
+                  dialog.addAction(UIAlertAction(title:"确定",style:.default){_ in completionHandler(true)})
+                  present(dialog,animated:true)
+              }
+              func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message:String, initiatedByFrame frame:WKFrameInfo, completionHandler:@escaping ()->Void) {
+                  let dialog = UIAlertController(title:"桔蜂菜单",message:message,preferredStyle:.alert)
+                  dialog.addAction(UIAlertAction(title:"好",style:.default){_ in completionHandler()})
+                  present(dialog,animated:true)
+              }
+              private func discardOutput() {
+                  try? output?.close()
+                  if let url = pendingURL { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
+                  pendingURL = nil
+                  output = nil
+              }
+              func userContentController(_ userContentController: WKUserContentController, didReceive message:WKScriptMessage, replyHandler:@escaping (Any?,String?)->Void) {
+                  guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.isFileURL == true,
+                        let info = message.body as? [String:String], let cmd = info["cmd"] else { replyHandler(nil,"来源不受支持");return }
+                  let value = info["value"] ?? ""
+                  do {
+                      switch cmd {
+                      case "screen":
+                          playing = (value=="play")
+                          UIApplication.shared.isIdleTimerDisabled = playing
+                          view.backgroundColor = playing ? .black : .systemBackground
+                          setNeedsStatusBarAppearanceUpdate()
+                          setNeedsUpdateOfHomeIndicatorAutoHidden()
+                      case "begin":
+                          discardOutput()
+                          let leaf = (value as NSString).lastPathComponent
+                          guard !leaf.isEmpty, leaf != ".", leaf != ".." else {replyHandler(nil,"无效的文件名");return}
+                          let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+                          try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                          let url = folder.appendingPathComponent(leaf)
+                          pendingURL = url
+                          try Data().write(to:url)
+                          output = try FileHandle(forWritingTo:url)
+                      case "chunk":
+                          guard let f = output, value.count <= 524288, let bytes = Data(base64Encoded:value) else {replyHandler(nil,"文件写入中断");return}
+                          try f.write(contentsOf:bytes)
+                      case "finish":
+                          guard let url = pendingURL, let f = output else {replyHandler(nil,"没有导出文件");return}
+                          try f.close()
+                          pendingURL = nil
+                          output = nil
+                          let controller = UIActivityViewController(activityItems:[url],applicationActivities:nil)
+                          controller.popoverPresentationController?.sourceView = view
+                          controller.popoverPresentationController?.sourceRect = CGRect(x:view.bounds.midX,y:view.bounds.midY,width:1,height:1)
+                          controller.completionWithItemsHandler = { _,_,_,_ in try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
+                          present(controller,animated:true)
+                      case "cancel": discardOutput()
+                      default: replyHandler(nil,"无法识别该操作");return
+                      }
+                      replyHandler(true,nil)
+                  } catch { discardOutput();replyHandler(nil,"导出失败，请检查剩余可用空间。") }
+              }
+          }
+          EOF_JUFENG_SRC
+
+          xcrun --sdk iphoneos swiftc -parse-as-library -target arm64-apple-ios16.0 -swift-version 5 -O -whole-module-optimization -Xlinker -no_adhoc_codesign -o Jufeng App.swift
+          xcrun vtool -show-build Jufeng
+          file Jufeng
+          shasum -a 256 Jufeng
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-shell
+          path: Jufeng
+          retention-days: 3
