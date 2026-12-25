@@ -67,7 +67,11 @@ jobs:
           adb logcat -c
           adb install -r new.apk
           adb shell am start -W -n cn.jufeng.menustudio/.Studio
-          sleep 14
+          adb shell svc power stayon true
+          adb shell settings put system screen_off_timeout 600000
+          sleep 24
+          adb exec-out screencap -p > loading.png
+          sleep 32
           adb shell dumpsys package cn.jufeng.menustudio | grep 'versionName=3.3.0'
           adb shell pidof cn.jufeng.menustudio
           adb shell dumpsys webviewupdate | sed -n '1,5p'
@@ -78,7 +82,16 @@ jobs:
           text=open("after.xml").read()
           print('Accessible menu labels:',[s for s in ["桔蜂","备份与恢复","水吧","简餐","旧版草稿","商品中心"] if s in text])
           PY
-          adb logcat -d -s AndroidRuntime:E chromium:E | tail -n 12
+          adb logcat -d -s AndroidRuntime:E chromium:I | tail -n 18
+          sleep 25
+          adb exec-out screencap -p > settled.png
+          adb shell pidof cn.jufeng.menustudio
+          adb shell dumpsys meminfo cn.jufeng.menustudio | grep -E 'TOTAL PSS|TOTAL RSS' || true
+          adb shell am force-stop cn.jufeng.menustudio
+          adb shell am start -W -n cn.jufeng.menustudio/.Studio
+          sleep 45
+          adb exec-out screencap -p > reopen.png
+          adb logcat -d -s AndroidRuntime:E chromium:I | tail -n 8
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -127,7 +140,7 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "$app"
           xcrun simctl launch "$udid" cn.jufeng.menustudio
-          sleep 18
+          sleep 35
           xcrun simctl io "$udid" screenshot ios.png
           xcrun simctl terminate "$udid" cn.jufeng.menustudio
           xcrun simctl shutdown "$udid"
