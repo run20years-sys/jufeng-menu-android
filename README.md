@@ -4,6 +4,10 @@
 
 桔蜂商品与动态餐单的本机编辑版，包含简餐、小吃、水吧、小吃与水吧组合。内置 138 款示例商品，可更换图片、试写字体、核对价格并全屏播放。上屏前请核对售价、规格与素材授权。
 
+| 安卓 · 扫码下载安装包 | iPhone 和 iPad · 用 Safari 打开 |
+| :---: | :---: |
+| [<img src="install/android.svg" width="196" alt="安卓下载二维码">](https://github.com/run20years-sys/jufeng-menu-android/releases/latest/download/Jufeng-Menu.apk) | [<img src="install/ios.svg" width="196" alt="桔蜂主屏幕版二维码">](https://run20years-sys.github.io/jufeng-menu-android/) |
+
 ## 安卓
 
 打开安装包，按系统提示完成安装。支持 Android 8.0 及以上，建议使用新版 Android System WebView。
