@@ -1,0 +1,127 @@
+name: Test released mobile applications 3.3.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/test-mobile-3.3.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  URL: https://github.com/run20years-sys/jufeng-menu-android/releases/download
+jobs:
+  android-upgrade:
+    if: github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys'
+    runs-on: ubuntu-latest
+    timeout-minutes: 11
+    steps:
+      - name: Check both public installers and prepare Android 15
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "$URL/v1.1.1/Jufeng-Menu.apk" > prev.apk
+          curl -fsSL --retry 3 "$URL/v3.3.0/Jufeng-Menu.apk" > new.apk
+          echo '59e033f4e0948d1d98e6cd3a917273ff756ee5daaec569dc050df366e7f2382a  prev.apk' | sha256sum -c -
+          echo 'e4da8b611d9debfed5970f1b736a210400cfc6245e31e493d1fa4e2055e28371  new.apk' | sha256sum -c -
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          if [ -c /dev/kvm ] && [ ! -w /dev/kvm ];then
+            command -v setfacl >/dev/null || sudo apt-get -qy install acl
+            sudo setfacl -m "u:$(whoami):rw" /dev/kvm
+          fi
+          img="system-images;android-35;google_apis;x86_64"
+          sdkmanager "$img" "emulator" "platform-tools" > sdk.log
+          echo no | avdmanager create avd --name jufeng --package "$img" --device pixel_5
+          emulator -accel-check
+      - name: Open the old template library and upgrade without wiping storage
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          emulator -avd jufeng -no-snapshot -no-window -no-boot-anim -noaudio -gpu swiftshader_indirect -memory 3072 -cores 2 -camera-back none -camera-front none > emulator.log 2>&1 &
+          pid=$!
+          trap 'tail -n 10 emulator.log; kill "$pid" || true' EXIT
+          adb start-server
+          for i in {1..120};do
+            kill -0 "$pid"
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then break;fi
+            sleep 2
+          done
+          adb shell getprop sys.boot_completed | grep -q 1
+          adb shell input keyevent 82
+          adb shell wm size 1080x2220
+          adb shell wm density 420
+          adb install prev.apk
+          adb shell am start -W -n cn.jufeng.menustudio/.Studio
+          sleep 7
+          adb shell pidof cn.jufeng.menustudio
+          adb exec-out screencap -p > before.png
+          adb shell dumpsys package cn.jufeng.menustudio | grep 'versionName=1.1.1'
+          adb logcat -c
+          adb install -r new.apk
+          adb shell am start -W -n cn.jufeng.menustudio/.Studio
+          sleep 14
+          adb shell dumpsys package cn.jufeng.menustudio | grep 'versionName=3.3.0'
+          adb shell pidof cn.jufeng.menustudio
+          adb shell dumpsys webviewupdate | sed -n '1,5p'
+          adb exec-out screencap -p > after.png
+          adb shell uiautomator dump /sdcard/after.xml >/dev/null || true
+          adb exec-out cat /sdcard/after.xml > after.xml || true
+          python3 - <<'PY'
+          text=open("after.xml").read()
+          print('Accessible menu labels:',[s for s in ["桔蜂","备份与恢复","水吧","简餐","旧版草稿","商品中心"] if s in text])
+          PY
+          adb logcat -d -s AndroidRuntime:E chromium:E | tail -n 12
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-check
+          path: '*.png'
+          retention-days: 2
+          if-no-files-found: warn
+  iphone:
+    if: github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys'
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows
+      - name: Check the iOS package and compare the deployed web app
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "$URL/v3.3.0/Jufeng-Menu-unsigned.ipa" > ios.ipa
+          echo '5dac39ee28649e744b8d161c155ecafbb1d0fa48c7ec7ad9ee4278bdc9646ec5  ios.ipa' | shasum -a 256 -c -
+          unzip -q ios.ipa
+          plutil -lint Payload/Jufeng.app/Info.plist
+          xcrun vtool -show-build Payload/Jufeng.app/Jufeng
+          for file in index.html faces.js photos.js sw.js app.webmanifest apple-touch-icon.png icon-512.png;do
+            curl -fsSL --retry 3 "https://run20years-sys.github.io/jufeng-menu-android/$file" -o check.bin
+            cmp check.bin "Payload/Jufeng.app/Web/$file"
+            echo "$file matched the live web app"
+          done
+      - name: Recompile only the native adapter for the iPhone simulator and launch
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,textwrap
+          text=pathlib.Path('.github/workflows/mobile-3.3.yml').read_text()
+          source=text.split("cat > App.swift <<'EOF_JUFENG_SRC'\n")[1].split("          EOF_JUFENG_SRC\n")[0]
+          pathlib.Path('App.swift').write_text(textwrap.dedent(source))
+          PY
+          echo '3a360c7bda733bd6ade5e29415de6ec2ff65b2659b77d0ccd41af058b11a535e  App.swift' | shasum -a 256 -c -
+          app=Payload/Jufeng.app
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for devices in json.load(sys.stdin)["devices"].values() for d in devices if d["name"].startswith("iPhone")))')
+          xcrun simctl boot "$udid" || true
+          xcrun --sdk iphonesimulator swiftc -parse-as-library -target "$(uname -m)-apple-ios16.0-simulator" -swift-version 5 -O -o "$app/Jufeng" App.swift
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleSupportedPlatforms:0 iPhoneSimulator' "$app/Info.plist"
+          codesign -f -s - "$app"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          xcrun simctl launch "$udid" cn.jufeng.menustudio
+          sleep 18
+          xcrun simctl io "$udid" screenshot ios.png
+          xcrun simctl terminate "$udid" cn.jufeng.menustudio
+          xcrun simctl shutdown "$udid"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iphone-check
+          path: ios.png
+          retention-days: 2
