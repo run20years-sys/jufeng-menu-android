@@ -1,0 +1,94 @@
+name: Verify the iPhone editor renders 3.4.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/check-iphone-3.4.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  URL: https://github.com/run20years-sys/jufeng-menu-android/releases/download
+jobs:
+  iphone:
+    if: github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys'
+    runs-on: macos-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows
+      - name: Check the iOS package and compare the deployed web app
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "$URL/v3.4.0/Jufeng-Menu-unsigned.ipa" > ios.ipa
+          echo 'bde99c67b130db1d80f7e34dff348e5b4259f8c55e46df95506e9c8552239937  ios.ipa' | shasum -a 256 -c -
+          unzip -q ios.ipa
+          plutil -lint Payload/Jufeng.app/Info.plist
+          xcrun vtool -show-build Payload/Jufeng.app/Jufeng
+          for file in index.html faces.js photos.js sw.js app.webmanifest apple-touch-icon.png icon-512.png;do
+            curl -fsSL --retry 3 "https://run20years-sys.github.io/jufeng-menu-android/$file" -o check.bin
+            cmp check.bin "Payload/Jufeng.app/Web/$file"
+            echo "$file matched the live web app"
+          done
+      - name: Recompile only the native adapter for the iPhone simulator and launch
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,textwrap
+          text=pathlib.Path('.github/workflows/mobile-3.3.yml').read_text()
+          source=text.split("cat > App.swift <<'EOF_JUFENG_SRC'\n")[1].split("          EOF_JUFENG_SRC\n")[0]
+          pathlib.Path('App.swift').write_text(textwrap.dedent(source))
+          PY
+          echo '3a360c7bda733bd6ade5e29415de6ec2ff65b2659b77d0ccd41af058b11a535e  App.swift' | shasum -a 256 -c -
+          app=Payload/Jufeng.app
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for devices in json.load(sys.stdin)["devices"].values() for d in devices if d["name"].startswith("iPhone")))')
+          xcrun simctl boot "$udid" || true
+          xcrun --sdk iphonesimulator swiftc -parse-as-library -target "$(uname -m)-apple-ios16.0-simulator" -swift-version 5 -O -o "$app/Jufeng" App.swift
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleSupportedPlatforms:0 iPhoneSimulator' "$app/Info.plist"
+          codesign -f -s - "$app"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          xcrun simctl launch "$udid" cn.jufeng.menustudio
+          cat > visible.py <<'PY'
+          # Check menu pixels away from the status bar, navigation and bottom controls.
+          import struct,sys
+          raw=open("view.bmp","rb").read()
+          assert raw[:2]==b'BM'
+          off=struct.unpack_from('<I',raw,10)[0]
+          w,h=struct.unpack_from('<ii',raw,18)
+          step=struct.unpack_from('<H',raw,28)[0]//8
+          assert step in (3,4)
+          stride=(w*step+3)//4*4
+          def pixel(x,y):
+              p=off+(h-1-y if h>0 else y)*stride+x*step
+              b,g,r=raw[p:p+3]
+              return r,g,b
+          area=[pixel(x,y) for y in range(int(abs(h)*.23),int(abs(h)*.54)) for x in range(4,w-4)]
+          warm=sum(r>b+27 and r>g+6 and r>100 for r,g,b in area)
+          colored=sum(max(rgb)-min(rgb)>25 for rgb in area)
+          print('menu region',len(area),'warm',warm,'colour',colored)
+          sys.exit(0 if warm>12 and colored>65 else 1)
+          PY
+          sleep 40
+          for i in 1 2 3 4 5; do
+            xcrun simctl io "$udid" screenshot "frame$i.png"
+            sips -z 320 148 -s format bmp "frame$i.png" --out view.bmp >/dev/null
+            if python3 visible.py;then
+              cp "frame$i.png" ready.png
+              sleep 9
+              xcrun simctl io "$udid" screenshot playing.png
+              break
+            fi
+            sleep 28
+          done
+          xcrun simctl shutdown "$udid"
+          test -s ready.png
+          test -s playing.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-check
+          path: '*.png'
+          retention-days: 2
+          if-no-files-found: warn
