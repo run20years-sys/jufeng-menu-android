@@ -1,4 +1,4 @@
-name: Test released mobile applications 3.3.0
+name: Test released mobile applications 3.3.1
 on:
   push:
     branches: [main]
@@ -18,9 +18,9 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 "$URL/v1.1.1/Jufeng-Menu.apk" > prev.apk
-          curl -fsSL --retry 3 "$URL/v3.3.0/Jufeng-Menu.apk" > new.apk
+          curl -fsSL --retry 3 "$URL/v3.3.1/Jufeng-Menu.apk" > new.apk
           echo '59e033f4e0948d1d98e6cd3a917273ff756ee5daaec569dc050df366e7f2382a  prev.apk' | sha256sum -c -
-          echo 'e4da8b611d9debfed5970f1b736a210400cfc6245e31e493d1fa4e2055e28371  new.apk' | sha256sum -c -
+          echo '8bb181489bfd64778bbc5e2ed772a40902758c04e2344d81b980d4f67ea1475d  new.apk' | sha256sum -c -
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           if [ -c /dev/kvm ] && [ ! -w /dev/kvm ];then
             command -v setfacl >/dev/null || sudo apt-get -qy install acl
@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          emulator -avd jufeng -no-snapshot -no-window -no-boot-anim -noaudio -gpu swiftshader -memory 4096 -cores 4 -camera-back none -camera-front none > emulator.log 2>&1 &
+          emulator -avd jufeng -no-snapshot -no-window -no-boot-anim -noaudio -gpu off -feature -Vulkan -memory 4096 -cores 4 -camera-back none -camera-front none > emulator.log 2>&1 &
           pid=$!
           trap 'tail -n 12 renderer.log || true; tail -n 10 emulator.log; kill "$pid" || true' EXIT
           adb start-server
@@ -68,7 +68,7 @@ jobs:
           adb install -r new.apk
           adb shell am start -W -n cn.jufeng.menustudio/.Studio
           adb shell settings put system screen_off_timeout 600000 || true
-          adb shell dumpsys package cn.jufeng.menustudio | grep 'versionName=3.3.0'
+          adb shell dumpsys package cn.jufeng.menustudio | grep 'versionName=3.3.1'
           adb shell pidof cn.jufeng.menustudio
           adb shell dumpsys webviewupdate | sed -n '1,5p'
           adb logcat -v brief -s AndroidRuntime:E chromium:I ActivityManager:W lmkd:W > renderer.log &
@@ -90,17 +90,17 @@ jobs:
           }
           sleep 12
           shot early || true
-          sleep 26
+          sleep 14
           shot after || true
           timeout 12s adb shell pidof cn.jufeng.menustudio || true
           timeout 10s adb shell dumpsys meminfo cn.jufeng.menustudio | grep -E 'TOTAL PSS|TOTAL RSS' || true
-          sleep 18
+          sleep 12
           shot settled || true
           tail -15 renderer.log
           kill "$record" || true
           timeout 15s adb shell am force-stop cn.jufeng.menustudio
           timeout 60s adb shell am start -W -n cn.jufeng.menustudio/.Studio
-          sleep 36
+          sleep 27
           shot reopen
           test -f after.png || test -f settled.png
           adb logcat -d -s AndroidRuntime:E chromium:I | tail -n 15
@@ -112,7 +112,7 @@ jobs:
           retention-days: 2
           if-no-files-found: warn
   iphone:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys'
+    if: github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys'
     runs-on: macos-latest
     timeout-minutes: 12
     steps:
@@ -123,8 +123,8 @@ jobs:
       - name: Check the iOS package and compare the deployed web app
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 "$URL/v3.3.0/Jufeng-Menu-unsigned.ipa" > ios.ipa
-          echo '5dac39ee28649e744b8d161c155ecafbb1d0fa48c7ec7ad9ee4278bdc9646ec5  ios.ipa' | shasum -a 256 -c -
+          curl -fsSL --retry 3 "$URL/v3.3.1/Jufeng-Menu-unsigned.ipa" > ios.ipa
+          echo '4ee718d25b144855fd4264084d8db4ca9af7fedd34bfc56370b2092e31bba865  ios.ipa' | shasum -a 256 -c -
           unzip -q ios.ipa
           plutil -lint Payload/Jufeng.app/Info.plist
           xcrun vtool -show-build Payload/Jufeng.app/Jufeng
@@ -155,9 +155,14 @@ jobs:
           sleep 35
           xcrun simctl io "$udid" screenshot ios.png
           xcrun simctl terminate "$udid" cn.jufeng.menustudio
+          xcrun simctl openurl "$udid" 'https://run20years-sys.github.io/jufeng-menu-android/'
+          sleep 42
+          xcrun simctl io "$udid" screenshot safari.png
           xcrun simctl shutdown "$udid"
       - uses: actions/upload-artifact@v4
         with:
           name: iphone-check
-          path: ios.png
+          path: |
+            ios.png
+            safari.png
           retention-days: 2
