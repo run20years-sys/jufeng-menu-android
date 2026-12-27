@@ -1,6 +1,6 @@
-# 桔蜂菜单 · 3.9.0
+# 桔蜂菜单 · 4.0.0
 
-[下载安卓安装包](https://github.com/run20years-sys/jufeng-menu-android/releases/latest/download/Jufeng-Menu.apk) · [在 iPhone 或 iPad 上打开](https://run20years-sys.github.io/jufeng-menu-android/) · [版本与校验文件](https://github.com/run20years-sys/jufeng-menu-android/releases/tag/v3.9.0)
+[下载安卓安装包](https://github.com/run20years-sys/jufeng-menu-android/releases/latest/download/Jufeng-Menu.apk) · [在 iPhone 或 iPad 上打开](https://run20years-sys.github.io/jufeng-menu-android/) · [版本与校验文件](https://github.com/run20years-sys/jufeng-menu-android/releases/tag/v4.0.0)
 
 桔蜂商品与动态餐单的本机编辑版，包含简餐、小吃、水吧、小吃与水吧组合。内置 138 款示例商品，可更换图片、试写字体、核对价格并全屏播放。上屏前请核对售价、规格与素材授权。
 
@@ -12,7 +12,7 @@
 
 打开安装包，按系统提示完成安装。支持 Android 8.0 及以上，建议使用新版 Android System WebView。
 
-已安装 1.1.1、3.3.0、3.3.1、3.4.0 或 3.5.0 的用户请直接覆盖安装。不要先卸载或清除数据。打开「旧版草稿」可进入原来的 59 套模板和本机草稿。原安卓固定下载码沿用同一个链接。
+已安装 1.1.1、3.3.0、3.3.1、3.4.0、3.5.0 或 3.9.0 的用户请直接覆盖安装。不要先卸载或清除数据。打开「旧版草稿」可进入原来的 59 套模板和本机草稿。原安卓固定下载码沿用同一个链接。
 
 ## iPhone 和 iPad
 
@@ -27,6 +27,15 @@ Release 内的 **Jufeng-Menu-unsigned.ipa** 是供开发者签名的 iOS 16+ 真
 ## 保存与备份
 
 点「保存」将草稿写入当前应用或浏览器。草稿不会自动同步到其他设备或门店后台。换手机、删除应用或清理网站数据前，请先在「备份与恢复」中导出可编辑副本。视频导出能力受系统和浏览器支持情况影响。
+
+## 4.0.0 单品广告
+
+1. 打开「单品广告」，按编号或名称选择商品。画面使用当前门店的售价。内置 138 款示例商品，129 款有图，9 款使用纯文字版。
+2. 选择横屏 16∶9 或竖屏 9∶16，点开场、特写或收尾查看定帧。自动镜头根据照片里的纹理、颜色和主体轮廓选择焦点。要保留完整商品，可选「全景慢推」。
+3. 核对画面质检提醒。遇到素材贴边、缺图或未核价时，请先复核再导出。未核价商品显示「请询吧台」，已下架商品禁止导出。
+4. 导出当前帧 PNG 或生成 8 秒无声广告。支持逐帧编码的浏览器可生成 25 帧/秒 MP4。公开版只保存本机草稿，导出不会更新门店电视。
+
+本次已在 Android 15 模拟器完成从 3.9.0 覆盖升级和重启。实体电视、手机远程控制和整班播放需另行验收。
 
 ## 3.9.0 更新
 
@@ -50,10 +59,10 @@ Release 内的 **Jufeng-Menu-unsigned.ipa** 是供开发者签名的 iOS 16+ 真
 - 老款 WebView 缺少圆角绘图接口时，仍可绘制菜单。
 - 设备不支持 GIF 逐帧解码时，菜单显示静态图，备份保留原始 GIF。
 - 若显示「原草稿未读取」，程序会暂停写入。请先导出当前内容，关闭其他桔蜂窗口后重试。保存期间又做了修改，页面会继续提示「有修改待保存」。
-- [查看版本校验、安卓覆盖安装和上线记录](https://github.com/run20years-sys/jufeng-menu-android/actions/runs/52084418342)
+- [查看版本校验、安卓覆盖安装和上线记录](https://github.com/run20years-sys/jufeng-menu-android/actions/runs/52088529617)
 
 ## 安装包校验
 
-安卓包名为 cn.jufeng.menustudio，版本号为 30900。签名证书 SHA-256 为 c43fe4467ebe51276f207b7f82d032437ebb435507c2d17503cc6d825c3acb2e。
+安卓包名为 cn.jufeng.menustudio，版本号为 40000。签名证书 SHA-256 为 c43fe4467ebe51276f207b7f82d032437ebb435507c2d17503cc6d825c3acb2e。
 
 每一版安装包的文件摘要不同。可在对应版本的附件中下载 SHA256SUMS.txt 核对。
