@@ -228,10 +228,59 @@ jobs:
           shot reopen
           # This disposable AVD uses the stock water menu at 720x1480, density 280.
           # Verify the first tap opens a text field, not just a selected product.
-          adb shell input tap 134 405
-          sleep 3
+          cat > locate.py <<'PY'
+          # Locate the live controls, including when a simulated cutout shifts the status bar.
+          from pathlib import Path
+          from itertools import groupby
+          import sys,struct
+          def locate(raw,target):
+              w,h,fmt=struct.unpack_from('<III',raw)
+              assert (w,h)==(720,1480) and fmt in (1,2,5)
+              base=len(raw)-w*h*4
+              assert 12<=base<=64
+              def rgb(x,y):
+                  i=base+4*(y*w+x)
+                  triple=raw[i:i+3]
+                  return triple[::-1] if fmt==5 else triple
+              def near(x,y,color,tolerance):
+                  return all(abs(a-b)<=tolerance for a,b in zip(rgb(x,y),color))
+              if target=='editor':
+                  # Uninterrupted left and right padding of the active pale-green button.
+                  shade=(226,242,234)
+                  matches=[y for y in range(275,555) if all(near(x,y,shade,4) for x in (43,51,219,226))]
+                  runs=[[y for _,y in group] for _,group in groupby(enumerate(matches),lambda row:row[1]-row[0])]
+                  valid=[run for run in runs if 54<=len(run)<=85]
+                  assert len(valid)==1,'Cannot locate the canvas editor button'
+                  return (134,valid[0][len(valid[0])//2])
+              assert target=='price'
+              # On this fixture the first price is at (546,181) in the 1280 x 720 layout.
+              # Find the actual top of the canvas first. Refuse to tap the home preview.
+              stripe=range(45,680,7)
+              band=[y for y in range(205,395) if sum(near(x,y,(227,235,214),9) for x in stripe)>.91*len(stripe)]
+              assert len(band)>=3,'Canvas did not open'
+              left,span=21,w-42
+              x=left+round(546*span/1280)
+              y=band[0]+round(181*span/1280)
+              # Centre the tap on the digits, without touching the next row.
+              ink=[k for k in range(y-6,y+7) if sum(max(rgb(i,k))<160 for i in range(x-7,x+8))>=2]
+              assert len(ink)>=2,'Missing first price digits'
+              return x,round(sum(ink)/len(ink))
+
+          if __name__=='__main__':
+              print(*locate(Path(sys.argv[1]+'.raw').read_bytes(),sys.argv[1]))
+          PY
+          tap_target() {
+            local coords x y
+            timeout 20s adb exec-out screencap > "$1.raw"
+            coords=$(python3 locate.py "$1")
+            read -r x y <<< "$coords"
+            echo "Located $1 control at $x $y"
+            adb shell input tap "$x" "$y"
+          }
+          tap_target editor
+          sleep 4
           shot editor
-          adb shell input tap 310 358
+          tap_target price
           sleep 2
           shot focused
           timeout 20s adb exec-out screencap > focused.raw
