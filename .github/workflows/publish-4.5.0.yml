@@ -1,0 +1,440 @@
+name: Validate and publish mobile 4.5.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-4.5.0.yml']
+  workflow_dispatch:
+concurrency: menu-release-4.5.0
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - name: Assemble prebuilt packages using the original public templates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir dist site
+          gh release download v4.4.1 --repo "$GITHUB_REPOSITORY" -p Jufeng-Menu.apk --output prev.apk
+          echo '905271c728e348f48c18b2ae57d78af331a1490d987424df51310ba09f4aa7eb  prev.apk' | sha256sum -c -
+          python3 - <<'PY'
+          import os,json,base64,hashlib,pathlib,zipfile,io,urllib.request,time,zlib
+          from concurrent.futures import ThreadPoolExecutor
+          base="https://api.github.com/repos/run20years-sys/jufeng-menu-android/git/blobs/"
+          def get(sha):
+              for attempt in range(4):
+                  try:
+                      req=urllib.request.Request(base+sha,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json"})
+                      with urllib.request.urlopen(req,timeout=45) as resp:
+                          data=json.load(resp)
+                      body=base64.b64decode(data["content"])
+                      assert data["sha"]==sha and hashlib.sha1(b"blob "+str(len(body)).encode()+b"\x00"+body).hexdigest()==sha
+                      return body
+                  except Exception:
+                      if attempt==3:raise
+                      time.sleep(2**attempt)
+          parts="""
+          717c360abd8d48e8764cd3263e01a7d3d08fdc24
+          """.split()
+          with ThreadPoolExecutor(max_workers=3) as workers:
+              delta=b''.join(workers.map(get,parts))
+          assert hashlib.sha256(delta).hexdigest()=="34dfe2e9987ea279048162edc4eeed10a499fc3f4e6ed1cf9c54cb3dbf940d00"
+          buf=[pathlib.Path("prev.apk").read_bytes()]
+          with zipfile.ZipFile(io.BytesIO(delta)) as z:
+              table=json.loads(z.read("map.json"));buf.append(z.read("bytes"))
+              changes=json.loads(z.read("photos.json"))
+          with zipfile.ZipFile("prev.apk") as prev:
+              photos=json.loads(prev.read("assets/photos.js").decode().removeprefix("window.jfPhotos=").strip().removesuffix(";"))
+          images={key:(value if value is not None else photos[key]) for key,value in changes.items()}
+          raw="window.jfPhotos="+json.dumps(images,separators=(",",":"))+";\n"
+          zipper=zlib.compressobj(6,zlib.DEFLATED,-15)
+          buf.append(zipper.compress(raw.encode())+zipper.flush())
+          assert set(table)=={"Jufeng-Menu.apk","Jufeng-Menu-unsigned.ipa","Jufeng-Menu.mobileconfig","SHA256SUMS.txt"}
+          for name,(digest,ops) in table.items():
+              with open("dist/"+name,"wb") as f:
+                  for idx,offset,length in ops:
+                      f.write(buf[idx][offset:offset+length])
+          PY
+          cd dist
+          sha256sum -c - <<'HASH'
+          3ee0e7215ed3f7ad7fe85d99adca5f0ef8e97b2a773f0e3e7b81418b73293f3a  Jufeng-Menu.apk
+          0e9a474c50be1ff62694acc0c94ed3b10c3b6eb2c38b0285009da4027c3c35a0  Jufeng-Menu-unsigned.ipa
+          04a70f7098d09d6a9d17009eb33e3b95579141903bcec058f6a851cf9cb4ddc7  Jufeng-Menu.mobileconfig
+          39e1e9d75d92ef15b840a6a7274d0d53a4d0941f13f504f4c08365727836f7e3  SHA256SUMS.txt
+          HASH
+          sha256sum -c SHA256SUMS.txt
+      - name: Verify APK, signing certificate, bundle, iOS executable and Web Clip
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$bt/apksigner" || bt=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
+          "$bt/zipalign" -c 4 Jufeng-Menu.apk
+          "$bt/apksigner" verify --verbose --print-certs Jufeng-Menu.apk | tee ../verify.txt
+          grep -q 'APK Signature Scheme v2).*true' ../verify.txt
+          grep -F 'certificate SHA-256 digest: c43fe4467ebe51276f207b7f82d032437ebb435507c2d17503cc6d825c3acb2e' ../verify.txt
+          "$bt/aapt" dump badging Jufeng-Menu.apk > ../badging.txt
+          grep -F "package: name='cn.jufeng.menustudio' versionCode='40500' versionName='4.5.0'" ../badging.txt
+          python3 - <<'PY'
+          import zipfile,plistlib,json,pathlib
+          p=plistlib.load(open('Jufeng-Menu.mobileconfig','rb'))['PayloadContent']
+          assert len(p)==1 and p[0]['PayloadType']=='com.apple.webClip.managed' and p[0]['URL']=='https://run20years-sys.github.io/jufeng-menu-android/' and p[0]['IsRemovable']
+          with zipfile.ZipFile('Jufeng-Menu.apk') as a,zipfile.ZipFile('Jufeng-Menu-unsigned.ipa') as b:
+              assert a.testzip() is None and b.testzip() is None
+              assert len(json.loads(a.read('assets/catalog.json')))==59
+              html=a.read('assets/index.html').decode()
+              import re
+              db=json.loads(re.search(r'<script id="state" type="application/json">([^<]+)</script>',html)[1])['db']
+              assert db['edition']=='4.5' and len(db['lib'])==138
+              assert [s.get('collection') for s in db['stores'][:4]]==['grain','crunch','grove','cobalt']
+              assert all(s.get('showFooter') is False for s in db['stores'])
+              assert all(s in html for s in ('点选主体','jfPointSelector','缩小范围','红底白字','金底深字','价格突出','商业模板','放大核价','底栏四组文字','toggleFooter','syncFooter'))
+              assert all(k in html for k in ('jfScreenPlan','jfWindow','jfRefineMatte','jfRefineColour','jfSetPriceDesign','jfTemplatePreview','jfSaveTemplate','jfGroupDesk','spotDrawBadge','catalogCommit'))
+              assert all(k in html for k in ('画布编辑','智能排版','品牌中心','jfEditScreen','sheetRedo','添加分类图片','jfLayoutDesk','jfBrandDesk','jfMarkWire','jfPlateEdge','jfGlassEdge','涂抹补选','涂抹排除','桔点','飞蜂','吉印','环流'))
+              assert all(k in html for k in ('spotMotion','spotLightMove','sheetFast','sheetNext','jfContourSnap','phoneRevision'))
+              assert a.read('res/drawable/bee.xml')[:2]==bytes([3,0])
+              assert not any('shopTemplates' in s for s in db['stores'])
+              assert all('origin' not in x and not x.get('look',{}).get('note') for x in db['lib'])
+              for plan in db['stores'][:4]:
+                  for module in plan['modules']:
+                      if not module['visible']:continue
+                      for key in module['ids']:
+                          item={**next(x for x in db['lib'] if x['id']==key),**plan['items'].get(key,{})}
+                          assert item.get('off') or float(item['price'])>0
+              print('Public sample menu prices and metadata checked')
+              app='Payload/Jufeng.app/'
+              info=plistlib.loads(b.read(app+'Info.plist'))
+              assert info['CFBundleShortVersionString']=='4.5.0' and info['CFBundleIdentifier']=='cn.jufeng.menustudio'
+              assert b.read(app+'Jufeng')[:4]==bytes.fromhex("cffaedfe")
+              for name in ["index.html", "faces.js", "photos.js", "apple-touch-icon.png", "icon-512.png", "app.webmanifest", "sw.js", "icon-120.png", "icon-152.png", "icon-167.png", "icon-1024.png"]:
+                  content=b.read(app+'Web/'+name)
+                  assert a.read('assets/'+name)==content
+                  pathlib.Path('../site',name).write_bytes(content)
+          print('Verified shared editor. The iOS executable is unsigned.')
+          PY
+          cp Jufeng-Menu.mobileconfig ../site/
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-files
+          path: dist
+          retention-days: 3
+  android-upgrade:
+    needs: verify
+    permissions:
+      contents: read
+    if: github.repository == 'run20years-sys/jufeng-menu-android' && github.actor == 'run20years-sys'
+    runs-on: ubuntu-latest
+    timeout-minutes: 11
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-files
+      - name: Check both public installers and prepare Android 15
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/run20years-sys/jufeng-menu-android/releases/download/v4.4.1/Jufeng-Menu.apk" > prev.apk
+          cp Jufeng-Menu.apk new.apk
+          echo '905271c728e348f48c18b2ae57d78af331a1490d987424df51310ba09f4aa7eb  prev.apk' | sha256sum -c -
+          echo '3ee0e7215ed3f7ad7fe85d99adca5f0ef8e97b2a773f0e3e7b81418b73293f3a  new.apk' | sha256sum -c -
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          if [ -c /dev/kvm ] && [ ! -w /dev/kvm ];then
+            command -v setfacl >/dev/null || sudo apt-get -qy install acl
+            sudo setfacl -m "u:$(whoami):rw" /dev/kvm
+          fi
+          img="system-images;android-35;google_apis;x86_64"
+          sdkmanager "$img" "emulator" "platform-tools" > sdk.log
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/jufeng-avd"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/jufeng-user"
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+          echo no | avdmanager create avd --force --name jufeng --package "$img" --device pixel_5 --path "$ANDROID_AVD_HOME/jufeng.avd"
+          test -f "$ANDROID_AVD_HOME/jufeng.avd/config.ini"
+          if [[ ! -f "$ANDROID_AVD_HOME/jufeng.ini" ]];then
+            printf 'avd.ini.encoding=UTF-8\npath=%s/jufeng.avd\ntarget=android-35\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/jufeng.ini"
+          fi
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_USER_HOME=$ANDROID_USER_HOME" >> "$GITHUB_ENV"
+          emulator -list-avds
+          emulator -accel-check
+      - name: Upgrade 4.4.1 without wiping storage and check inline price entry
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          emulator -avd jufeng -no-snapshot -no-window -no-boot-anim -noaudio -gpu off -feature -Vulkan -memory 4096 -cores 4 -camera-back none -camera-front none > emulator.log 2>&1 &
+          pid=$!
+          trap 'tail -n 12 renderer.log || true; tail -n 10 emulator.log; kill "$pid" || true' EXIT
+          adb start-server
+          sleep 4
+          for i in {1..120};do
+            kill -0 "$pid"
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then break;fi
+            sleep 2
+          done
+          adb shell getprop sys.boot_completed | grep -q 1
+          adb shell input keyevent 82
+          adb shell wm size 720x1480
+          adb shell wm density 280
+          adb install prev.apk
+          adb shell dumpsys package cn.jufeng.menustudio | grep 'versionName=4.4.1'
+          adb logcat -c
+          adb install -r new.apk
+          adb shell am start -W -n cn.jufeng.menustudio/.Studio
+          adb shell settings put system screen_off_timeout 600000 || true
+          adb shell dumpsys package cn.jufeng.menustudio | grep 'versionName=4.5.0'
+          adb shell pidof cn.jufeng.menustudio
+          adb shell dumpsys webviewupdate | sed -n '1,5p'
+          adb logcat -v brief -s AndroidRuntime:E chromium:I ActivityManager:W lmkd:W > renderer.log &
+          record=$!
+          shot() {
+            local result=$1
+            for n in 1 2; do
+              if timeout 22s adb exec-out screencap -p > "$result.tmp" && [ "$(stat -c%s "$result.tmp")" -gt 1024 ];then
+                mv "$result.tmp" "$result.png"
+                echo "Captured $result.png"
+                return 0
+              fi
+              echo "Reconnecting to the test emulator"
+              timeout 10s adb reconnect offline || true
+              timeout 15s adb wait-for-device || true
+            done
+            tail -12 renderer.log || true
+            return 1
+          }
+          sleep 12
+          shot early || true
+          sleep 14
+          shot after || true
+          timeout 12s adb shell pidof cn.jufeng.menustudio || true
+          timeout 10s adb shell dumpsys meminfo cn.jufeng.menustudio | grep -E 'TOTAL PSS|TOTAL RSS' || true
+          sleep 12
+          shot settled || true
+          timeout 12s adb shell uiautomator dump /sdcard/loaded.xml >/dev/null || true
+          timeout 10s adb exec-out cat /sdcard/loaded.xml > loaded.xml || true
+          python3 - <<'PY'
+          text=open("loaded.xml").read()
+          print('Detected menu elements:',[s for s in ['水吧','简餐','商品中心','旧版草稿','备份与恢复','待核价'] if s in text])
+          PY
+          tail -15 renderer.log
+          kill "$record" || true
+          timeout 15s adb shell am force-stop cn.jufeng.menustudio
+          timeout 60s adb shell am start -W -n cn.jufeng.menustudio/.Studio
+          sleep 55
+          shot reopen
+          # This disposable AVD uses the stock water menu at 720x1480, density 280.
+          # Verify the first tap opens a text field, not just a selected product.
+          cat > locate.py <<'PY'
+          # Locate the live controls, including when a simulated cutout shifts the status bar.
+          from pathlib import Path
+          from itertools import groupby
+          import sys,struct
+          def locate(raw,target):
+              w,h,fmt=struct.unpack_from('<III',raw)
+              assert (w,h)==(720,1480) and fmt in (1,2,5)
+              base=len(raw)-w*h*4
+              assert 12<=base<=64
+              def rgb(x,y):
+                  i=base+4*(y*w+x)
+                  triple=raw[i:i+3]
+                  return triple[::-1] if fmt==5 else triple
+              def near(x,y,color,tolerance):
+                  return all(abs(a-b)<=tolerance for a,b in zip(rgb(x,y),color))
+              if target=='editor':
+                  # Uninterrupted left and right padding of the active pale-green button.
+                  shade=(226,242,234)
+                  matches=[y for y in range(275,555) if all(near(x,y,shade,4) for x in (43,51,219,226))]
+                  runs=[[y for _,y in group] for _,group in groupby(enumerate(matches),lambda row:row[1]-row[0])]
+                  valid=[run for run in runs if 54<=len(run)<=85]
+                  assert len(valid)==1,'Cannot locate the canvas editor button'
+                  return (134,valid[0][len(valid[0])//2])
+              assert target=='price'
+              # On this fixture the first price is at (546,181) in the 1280 x 720 layout.
+              # Find the actual top of the canvas first. Refuse to tap the home preview.
+              stripe=range(45,680,7)
+              band=[y for y in range(205,395) if sum(near(x,y,(227,235,214),9) for x in stripe)>.91*len(stripe)]
+              assert len(band)>=3,'Canvas did not open'
+              left,span=21,w-42
+              x=left+round(546*span/1280)
+              y=band[0]+round(181*span/1280)
+              # Centre the tap on the digits, without touching the next row.
+              ink=[k for k in range(y-6,y+7) if sum(max(rgb(i,k))<160 for i in range(x-7,x+8))>=2]
+              assert len(ink)>=2,'Missing first price digits'
+              return x,round(sum(ink)/len(ink))
+
+          if __name__=='__main__':
+              print(*locate(Path(sys.argv[1]+'.raw').read_bytes(),sys.argv[1]))
+          PY
+          tap_target() {
+            local coords x y
+            timeout 20s adb exec-out screencap > "$1.raw"
+            coords=$(python3 locate.py "$1")
+            read -r x y <<< "$coords"
+            echo "Located $1 control at $x $y"
+            adb shell input tap "$x" "$y"
+          }
+          tap_target editor
+          sleep 4
+          shot editor
+          tap_target price
+          sleep 2
+          shot focused
+          timeout 20s adb exec-out screencap > focused.raw
+          adb shell input text 9.9
+          sleep 2
+          shot edited
+          timeout 20s adb exec-out screencap > edited.raw
+          adb shell input keyevent KEYCODE_ENTER
+          sleep 2
+          shot entered
+          # Exit without committing any changes to the demo.
+          adb shell am force-stop cn.jufeng.menustudio
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct
+
+          def field(name):
+              raw=Path(name+'.raw').read_bytes()
+              w,h,fmt=struct.unpack_from('<III',raw)
+              assert (w,h)==(720,1480) and fmt in (1,2,5)
+              offset=len(raw)-w*h*4
+              assert 12<=offset<=64
+              box=[]
+              for y in range(180,530):
+                  for x in range(150,405):
+                      k=offset+4*(w*y+x)
+                      r,g,b=raw[k:k+3]
+                      if fmt==5:r,b=b,r
+                      if b>175 and r<65 and g<153 and b-g>55:box.append((x,y))
+              assert box, name+' has no blue input outline'
+              left,top=map(min,zip(*box))
+              right,bottom=map(max,zip(*box))
+              print(name, 'selection bounds',left,top,right,bottom)
+              assert 126<right-left<195 and 46<bottom-top<95, name+' lost the inline price input'
+              assert 150<left<220 and 220<top<412
+              return b''.join(raw[offset+4*(w*y+left+8):offset+4*(w*y+right-8)] for y in range(top+8,bottom-8))
+
+          before=field('focused')
+          after=field('edited')
+          assert sum(abs(a-b)>60 for a,b in zip(before,after))>40
+          print('Single tap retained an editable field after typing on Android 15.')
+          PY
+          test -f after.png || test -f settled.png
+          adb logcat -d -s AndroidRuntime:E chromium:I | tail -n 15
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-check
+          path: '*.png'
+          retention-days: 2
+          if-no-files-found: warn
+  deploy:
+    needs: [verify, android-upgrade]
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish standalone iPhone and iPad menu
+        uses: actions/deploy-pages@v4
+        id: deployment
+  publish:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-files
+      - name: Verify live site and every release asset before updating the fixed download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum -c - <<'HASH'
+          3ee0e7215ed3f7ad7fe85d99adca5f0ef8e97b2a773f0e3e7b81418b73293f3a  Jufeng-Menu.apk
+          0e9a474c50be1ff62694acc0c94ed3b10c3b6eb2c38b0285009da4027c3c35a0  Jufeng-Menu-unsigned.ipa
+          04a70f7098d09d6a9d17009eb33e3b95579141903bcec058f6a851cf9cb4ddc7  Jufeng-Menu.mobileconfig
+          39e1e9d75d92ef15b840a6a7274d0d53a4d0941f13f504f4c08365727836f7e3  SHA256SUMS.txt
+          HASH
+          for i in {1..12};do
+            curl --max-time 20 --fail -sSL 'https://run20years-sys.github.io/jufeng-menu-android/' -o index.test && echo '9b17b585e1f8366393fd5cbe8620c94399e7958a037a2ed07d2d43eeee03efb5  index.test' | sha256sum -c - && break
+            sleep 5
+          done
+          echo '9b17b585e1f8366393fd5cbe8620c94399e7958a037a2ed07d2d43eeee03efb5  index.test' | sha256sum -c -
+          curl --retry 3 -sSfL 'https://run20years-sys.github.io/jufeng-menu-android/Jufeng-Menu.mobileconfig' -o clip.test
+          cmp Jufeng-Menu.mobileconfig clip.test
+          for asset in faces.js photos.js sw.js app.webmanifest apple-touch-icon.png icon-512.png;do
+            curl --retry 3 --max-time 100 -sSfL "https://run20years-sys.github.io/jufeng-menu-android/$asset" -o web.test
+            unzip -p Jufeng-Menu-unsigned.ipa "Payload/Jufeng.app/Web/$asset" | cmp - web.test
+            echo "$asset matches the public deployment"
+          done
+          cat > notes.md <<'RELEASE'
+          ## 桔蜂菜单 4.5.0
+          - 安卓请下载 **Jufeng-Menu.apk**。支持 Android 8.0 及以上，建议更新系统 WebView。已安装 1.1.1、3.3、3.4、3.5、3.9、4.0、4.1、4.2、4.3 或 4.4.1 的用户请直接覆盖安装，别卸载或清除数据。旧版模板与草稿可从「旧版草稿」打开。
+          - iPhone、iPad 请用 Safari 打开 [桔蜂菜单](https://run20years-sys.github.io/jufeng-menu-android/)，轻点「分享」→「添加到主屏幕」。首次打开需联网，请等到显示「可离线」。也可使用 **Jufeng-Menu.mobileconfig** 添加可移除的网页图标，描述文件未签名，仅含一个网页快捷方式。
+          - **Jufeng-Menu-unsigned.ipa** 仅供开发者使用。支持 iOS 16 及以上的 ARM64 设备，需用 Apple 开发者证书及匹配的描述文件签名后才能安装。
+          ### 4.5.0 画布与单品广告
+          - 点击广告的动效卡选运镜和光效，切换商品可各自保留本次设计。横竖屏、关键帧和导出使用同一方案。
+          - 新增快捷改价、连续换行编辑，优化主体边缘识别。旧窗口保存冲突时会保护较新的草稿，坏图无法覆盖可用图片。
+          - 本机隔离验收覆盖示例店，实体电视、手机遥控与门店长播仍待验。
+          - 触屏点一下价目表里的单价、双份价或品名，输入框会留在画面上。展开商品详情时保持画布位置，滑动、拖动和放大仍可用。
+          - 已安装 4.4.1 的安卓用户可直接覆盖升级。主屏幕版请先保存并导出副本，联网打开并等待资源更新，关闭全部桔蜂页面后重新打开。
+          ### 4.4 功能
+          - **直接编辑成片**。点预览上方的「画布编辑」，在画面上改商品名、价格和分类，拖动商品换组，调整主推图和价签。放大后可平移，应用前可撤销、重做或取消整次操作。更改售价会同步到同店其他菜单。
+          - **抠图修边**。无图分类可直接添加图片。点选杯身或餐盘，按轮廓辅助分离，再用「涂抹补选」「涂抹排除」修正边缘。透明杯、拼盘和遮挡处请放大检查。
+          - **智能排版**。在「均衡」「远看大字」「紧凑」间切换，逐页预览后应用，保留分类和商品顺序。多页菜单可延长播放时间。
+          - **品牌中心**。上传店标取色，输入精确色号，自定义字形和价字色，预览对比度。可沿用同店其他菜单的品牌，也可只改当前菜单。
+          - 保留 19 套商业模板、分类管理、价签重点、整组底栏开关、门店模板和横竖屏单品广告。使用应用内「保存」后再退出，并定期导出可编辑副本。
+          - 请在导出前核对品名与价格。缺图时使用文字版，未核价时显示「请询吧台」。
+          - 继续保留 56 项核价、88 款在售示例商品与门店覆盖价。9 款缺少确认的同款照片。
+          - 公开版使用本机存储。设备配对、门店管理和电视发布需要独立部署的后台。
+          ### 使用说明
+          含简餐、小吃、水吧、组合菜单、字体试写、换图、商品核价、全屏播放与本机备份。内置价格及素材用于示例，请先核价并确认素材授权。视频导出能力受设备和系统浏览器支持情况影响。
+
+          这是本机编辑版，草稿保存在当前应用或浏览器中，不会同步到门店服务器。删除应用或清理网站数据前，请先导出可编辑副本。
+          ### 校验
+          安卓包名为 cn.jufeng.menustudio，签名证书 SHA-256 为 c43fe4467ebe51276f207b7f82d032437ebb435507c2d17503cc6d825c3acb2e。三个文件的校验值见 **SHA256SUMS.txt**。
+          RELEASE
+          if gh release view v4.5.0 --json isDraft > old-release.json 2>/dev/null;then
+            jq -e '.isDraft==true' old-release.json
+            gh release view v4.5.0 --json name,targetCommitish | jq -e --arg sha "$GITHUB_SHA" '.name=="桔蜂菜单 4.5.0 · Android 与 iOS" and .targetCommitish==$sha'
+          else
+            gh release create v4.5.0 --draft --target "$GITHUB_SHA" --title "桔蜂菜单 4.5.0 · Android 与 iOS" --notes-file notes.md
+          fi
+          for asset in Jufeng-Menu.apk Jufeng-Menu-unsigned.ipa Jufeng-Menu.mobileconfig SHA256SUMS.txt;do
+            if ! gh release view v4.5.0 --json assets | jq -e --arg file "$asset" '.assets[]|select(.name==$file)' >/dev/null;then
+              gh release upload v4.5.0 "$asset"
+            fi
+          done
+          gh api "repos/$GH_REPO/releases" --jq '.[]|select(.tag_name=="v4.5.0" and .draft==true)|{assets: .assets}' > assets.json
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          assets=json.load(open('assets.json'))['assets']
+          assert len(assets)==4
+          for a in assets:
+              p=pathlib.Path(a['name'])
+              assert p.name in {'Jufeng-Menu.apk','Jufeng-Menu-unsigned.ipa','Jufeng-Menu.mobileconfig','SHA256SUMS.txt'}
+              assert p.stat().st_size==a['size'] and a['digest']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
+              print(p.name,a['size'],a['digest'])
+          PY
+          gh release edit v4.5.0 --draft=false --latest
+          gh release view v4.5.0 --json url,isDraft,isPrerelease,tagName
+          for i in {1..5}; do
+            curl -fsSL --retry 2 --max-time 120 "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Jufeng-Menu.apk" -o latest.apk && cmp -s latest.apk Jufeng-Menu.apk && break
+            sleep 6
+          done
+          cmp latest.apk Jufeng-Menu.apk
+          echo "Verified the public APK at the permanent download URL."
