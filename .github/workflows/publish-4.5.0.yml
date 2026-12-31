@@ -181,6 +181,7 @@ jobs:
           adb shell input keyevent 82
           adb shell wm size 720x1480
           adb shell wm density 280
+          sleep 8  # Let the launcher settle after display reconfiguration.
           adb install prev.apk
           adb shell dumpsys package cn.jufeng.menustudio | grep 'versionName=4.4.1'
           adb logcat -c
@@ -207,10 +208,54 @@ jobs:
             tail -12 renderer.log || true
             return 1
           }
+          # Boot-time launcher ANRs can dim a healthy WebView even across an app restart.
+          # Only dismiss that specific system dialog, never a Jufeng ANR or an unknown overlay.
+          cat > launcher_dialog.py <<'PY'
+          import re, sys, xml.etree.ElementTree as ET
+          nodes = list(ET.parse(sys.argv[1]).iter('node'))
+          def text(n):
+              return re.sub(r'[\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', n.get('text', '')).strip().replace('’', "'")
+          system = [n for n in nodes if n.get('package') == 'android']
+          assert any(text(n) == "Pixel Launcher isn't responding" for n in system), 'Unrecognized blocking window'
+          close = [n for n in system if text(n) == 'Close app' and n.get('resource-id') == 'android:id/aerr_close'
+                   and n.get('clickable') == 'true' and n.get('enabled') == 'true']
+          assert len(close) == 1, 'Missing or ambiguous launcher close action'
+          bounds = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', close[0].get('bounds', ''))
+          assert bounds, 'Missing dialog bounds'
+          l,t,r,b = map(int, bounds.groups())
+          assert 0 <= l < r <= 720 and 0 <= t < b <= 1480
+          print((l+r)//2, (t+b)//2)
+          PY
+          window_focus() {
+            timeout 15s adb shell dumpsys window | tr -d '\r' | awk '/mCurrentFocus=/{print; found=1} END{if(!found) exit 1}'
+          }
+          require_studio() {
+            local phase=$1 focus home coords x y
+            focus=$(window_focus)
+            echo "$phase $focus" | tee -a focus.txt
+            if [[ "$focus" == *" cn.jufeng.menustudio/"* ]]; then return 0; fi
+            shot "$phase-blocked"
+            timeout 15s adb shell uiautomator dump "/sdcard/$phase-dialog.xml"
+            timeout 10s adb exec-out cat "/sdcard/$phase-dialog.xml" > "$phase-dialog.xml"
+            coords=$(python3 launcher_dialog.py "$phase-dialog.xml") || return 1
+            home=$(timeout 10s adb shell cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | tail -1 | cut -d/ -f1)
+            [[ "$home" == com.google.android.apps.nexuslauncher || "$home" == com.android.launcher3 ]] || return 1
+            [[ "$focus" == *"Application Not Responding: $home}"* ]] || return 1
+            [[ "$(window_focus)" == "$focus" ]] || return 1
+            read -r x y <<< "$coords"
+            echo "Closing confirmed Pixel Launcher ANR in disposable AVD"
+            adb shell input tap "$x" "$y"
+            sleep 3
+            focus=$(window_focus)
+            echo "$phase after launcher dialog: $focus" | tee -a focus.txt
+            shot "$phase-restored"
+            [[ "$focus" == *" cn.jufeng.menustudio/"* ]]
+          }
           sleep 12
           shot early || true
           sleep 14
           shot after || true
+          require_studio initial
           timeout 12s adb shell pidof cn.jufeng.menustudio || true
           timeout 10s adb shell dumpsys meminfo cn.jufeng.menustudio | grep -E 'TOTAL PSS|TOTAL RSS' || true
           sleep 12
@@ -227,6 +272,7 @@ jobs:
           timeout 60s adb shell am start -W -n cn.jufeng.menustudio/.Studio
           sleep 55
           shot reopen
+          require_studio restart
           # This disposable AVD uses the stock water menu at 720x1480, density 280.
           # Verify the first tap opens a text field, not just a selected product.
           cat > locate.py <<'PY'
@@ -330,7 +376,10 @@ jobs:
         if: always()
         with:
           name: android-check
-          path: '*.png'
+          path: |
+            *.png
+            focus.txt
+            *-dialog.xml
           retention-days: 2
           if-no-files-found: warn
   deploy:
